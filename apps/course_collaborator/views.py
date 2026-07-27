@@ -1,8 +1,9 @@
 from knox.auth import TokenAuthentication
 from rest_framework import serializers, status
-from rest_framework.generics import CreateAPIView
+from rest_framework.generics import CreateAPIView, ListAPIView
 from rest_framework.response import Response
 from django.db import IntegrityError
+from django.db.models import Q
 
 from apps.course.models import Course
 from apps.course_collaborator.models import CourseCollaborator
@@ -134,3 +135,113 @@ class CourseCollaboratorAssignView(CreateAPIView):
                 {'error': 'Esta asignación ya existe'},
                 status=status.HTTP_400_BAD_REQUEST
             )
+
+
+class EnrolledCollaboratorSerializer(serializers.ModelSerializer):
+    """
+    Serializer para mostrar colaboradores inscritos en un curso.
+    """
+    id = serializers.IntegerField(source='collaborator.id')
+    email = serializers.EmailField(source='collaborator.user.email')
+    full_name = serializers.CharField(source='collaborator.user.full_name')
+    assigned_at = serializers.DateTimeField()
+    
+    class Meta:
+        model = CourseCollaborator
+        fields = ['id', 'email', 'full_name', 'assigned_at']
+
+
+class CourseEnrolledCollaboratorsView(ListAPIView):
+    """
+    Vista para listar colaboradores inscritos en un curso específico.
+    Solo accesible por usuarios admin.
+    
+    GET /course/{course_id}/collaborators/
+    
+    Retorna la lista de colaboradores que están inscritos en el curso.
+    """
+    authentication_classes = [TokenAuthentication]
+    permission_classes = [IsAdmin]
+    serializer_class = EnrolledCollaboratorSerializer
+    
+    def get_queryset(self):
+        """
+        Retorna los colaboradores inscritos en el curso especificado.
+        Valida que el curso pertenezca a la organización del admin.
+        """
+        course_id = self.kwargs.get('course_id')
+        organization = self.request.user.admin_profile.organization
+        
+        # Verificar que el curso existe y pertenece a la organización
+        try:
+            course = Course.objects.get(
+                id=course_id,
+                organization=organization,
+                show=True
+            )
+        except Course.DoesNotExist:
+            return CourseCollaborator.objects.none()
+        
+        return CourseCollaborator.objects.filter(
+            course=course,
+            show=True
+        ).select_related('collaborator__user').order_by('-assigned_at')
+
+
+class AvailableCollaboratorSerializer(serializers.ModelSerializer):
+    """
+    Serializer para colaboradores disponibles (no inscritos en un curso).
+    """
+    email = serializers.EmailField(source='user.email')
+    full_name = serializers.CharField(source='user.full_name')
+    
+    class Meta:
+        model = Collaborator
+        fields = ['id', 'email', 'full_name']
+
+
+class CourseAvailableCollaboratorsView(ListAPIView):
+    """
+    Vista para listar colaboradores disponibles para asignar a un curso.
+    Solo accesible por usuarios admin.
+    
+    GET /course/{course_id}/available-collaborators/
+    
+    Retorna colaboradores de la organización que NO están inscritos en el curso.
+    Útil para llenar dropdowns al asignar nuevos colaboradores.
+    """
+    authentication_classes = [TokenAuthentication]
+    permission_classes = [IsAdmin]
+    serializer_class = AvailableCollaboratorSerializer
+    
+    def get_queryset(self):
+        """
+        Retorna colaboradores que NO están inscritos en el curso.
+        Usa exclude con subquery para filtrar eficientemente.
+        """
+        course_id = self.kwargs.get('course_id')
+        organization = self.request.user.admin_profile.organization
+        
+        # Verificar que el curso existe y pertenece a la organización
+        try:
+            course = Course.objects.get(
+                id=course_id,
+                organization=organization,
+                show=True
+            )
+        except Course.DoesNotExist:
+            return Collaborator.objects.none()
+        
+        # Obtener IDs de colaboradores ya inscritos en el curso
+        enrolled_ids = CourseCollaborator.objects.filter(
+            course=course,
+            show=True
+        ).values_list('collaborator_id', flat=True)
+        
+        # Retornar colaboradores de la organización que NO están en enrolled_ids
+        return Collaborator.objects.filter(
+            organization=organization,
+            show=True
+        ).exclude(
+            id__in=enrolled_ids
+        ).select_related('user').order_by('user__first_name')
