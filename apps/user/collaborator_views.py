@@ -2,9 +2,9 @@ from knox.auth import TokenAuthentication
 from rest_framework import serializers
 from django.db import transaction
 import secrets
-from rest_framework.generics import ListCreateAPIView
+from rest_framework.generics import ListCreateAPIView, ListAPIView
 from apps.user.models import Collaborator, User
-from utils.custom_permissions import IsAdmin
+from utils.custom_permissions import IsAdmin, IsCollaborator
 
 
 class CollaboratorListSerializer(serializers.ModelSerializer):
@@ -102,3 +102,47 @@ class CollaboratorListCreateView(ListCreateAPIView):
             organization=organization,
             show=True,
         ).select_related("user")
+
+
+class MyCoursesSerializer(serializers.Serializer):
+    """
+    Serializer para mostrar cursos asignados a un colaborador.
+    Incluye información del curso y la fecha de asignación.
+    """
+    id = serializers.IntegerField(source='course.id')
+    full_name = serializers.CharField(source='course.full_name')
+    description = serializers.CharField(source='course.description')
+    duration_hours = serializers.IntegerField(source='course.duration_hours')
+    version = serializers.CharField(source='course.version')
+    is_active = serializers.BooleanField(source='course.is_active')
+    assigned_at = serializers.DateTimeField()
+    
+
+class MyCoursesView(ListAPIView):
+    """
+    Vista para que un colaborador vea sus cursos asignados.
+    Solo accesible por usuarios colaborador.
+    
+    GET /collaborator/my-courses/ - Lista cursos asignados al colaborador autenticado
+    
+    El colaborador solo puede ver los cursos que le fueron asignados.
+    No necesita especificar su ID, se obtiene automáticamente del token.
+    """
+    authentication_classes = [TokenAuthentication]
+    permission_classes = [IsCollaborator]
+    serializer_class = MyCoursesSerializer
+    
+    def get_queryset(self):
+        """
+        Retorna los cursos asignados al colaborador autenticado.
+        Usa CourseCollaborator para obtener tanto el curso como assigned_at.
+        """
+        from apps.course_collaborator.models import CourseCollaborator
+        
+        collaborator = self.request.user.collaborator_profile
+        
+        return CourseCollaborator.objects.filter(
+            collaborator=collaborator,
+            show=True,
+            course__show=True,  # Solo cursos activos
+        ).select_related('course').order_by('-assigned_at')
